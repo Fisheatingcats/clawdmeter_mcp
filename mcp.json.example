@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "clawdmeter": {
+      "command": "python",
+      "args": [
+        "D:\\WorkSpace\\esp32\\esp32s3_axp2101\\host\\clawdmeter_mcp\\server.py"
+      ],
+      "env": {
+        "CLAWDMETER_DEVICE_NAME": "ESP32S3-Watch"
+      }
+    }
+  }
+}

@@ -1,0 +1,2 @@
+fastmcp>=2.0
+bleak>=0.22
