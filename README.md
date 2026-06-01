@@ -1,22 +1,35 @@
 # Clawdmeter MCP Bridge
 
-> 让 AI agent 通过 MCP 协议控制 ESP32-S3 智能手表上的 Clawdmeter 像素动画宠物。
+> 让 AI agent 通过 MCP 协议控制 [Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) 像素动画宠物。
 
-一个基于 [FastMCP](https://github.com/jlowin/fastmcp) + [bleak](https://github.com/hbldh/bleak) 的 MCP Server，通过 BLE GATT 将指令从 PC 发送到手表。支持 Claude Code、Codex、opencode 等任意 MCP 客户端。
+一个基于 [FastMCP](https://github.com/jlowin/fastmcp) + [bleak](https://github.com/hbldh/bleak) 的 MCP Server，通过 BLE GATT 将指令从 PC 发送到 Clawdmeter 设备。支持 Claude Code、Codex、opencode 等任意 MCP 客户端。
+
+[Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) 是一个像素风格的桌面宠物/动画角色项目。本 MCP Bridge 为其提供了 AI agent 控制接口——agent 可以发送消息、推送用量数据、切换动画表情，实现 AI 与物理设备的互动。
 
 ```
 ┌──────────────┐   stdio/MCP   ┌─────────────────┐   BLE GATT   ┌──────────────────┐
-│  AI Agent    │ ────────────→ │  MCP Server     │ ───────────→ │  ESP32-S3 Watch  │
-│  (Claude等)  │               │  (本项目)        │              │  Clawdmeter 宠物  │
+│  AI Agent    │ ────────────→ │  MCP Server     │ ───────────→ │  Clawdmeter 设备  │
+│  (Claude等)  │               │  (本项目)        │              │  像素动画宠物      │
 └──────────────┘               └─────────────────┘              └──────────────────┘
 ```
+
+## 硬件支持
+
+本项目通过 BLE 通信，理论上支持任何实现了 Clawdmeter GATT Service 的设备。目前已适配：
+
+| 平台 | 状态 | 说明 |
+|------|------|------|
+| ESP32-S3 | ✅ 已验证 | 基于 NimBLE 的手表固件 |
+| 其他 BLE 设备 | 🔧 可扩展 | 只要实现了相同的 GATT Service UUID 即可接入 |
+
+GATT Service 规范见 [BLE 协议](#ble-协议) 章节。
 
 ## 功能
 
 ### 消息与用量
 | 工具 | 说明 |
 |------|------|
-| `send_message` | 在手表 Usage 页面显示 agent 消息 |
+| `send_message` | 在 Usage 页面显示 agent 消息 |
 | `clear_message` | 清除消息 |
 | `update_usage` | 推送 session/weekly 用量百分比和重置时间 |
 
@@ -33,7 +46,7 @@
 | `track_usage` | 记录一次 API 调用的 token 用量（支持 MiMo 全系列模型定价） |
 | `get_usage_stats` | 查看 session / 今日 / 累计统计数据 |
 | `get_usage_summary` | 查看格式化摘要 |
-| `push_usage_to_watch` | 把用量统计推送到手表显示 |
+| `push_usage_to_watch` | 把用量统计推送到设备显示 |
 | `reset_usage_session` | 重置 session 计数器 |
 
 ### 设备管理
@@ -57,7 +70,7 @@
 ## 安装
 
 ```powershell
-cd D:\WorkSpace\esp32\esp32s3_axp2101\host\clawdmeter_mcp
+cd host/clawdmeter_mcp
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
 ```
@@ -70,9 +83,9 @@ python -m venv .venv
 {
   "mcpServers": {
     "clawdmeter": {
-      "command": "D:\\WorkSpace\\esp32\\esp32s3_axp2101\\host\\clawdmeter_mcp\\.venv\\Scripts\\python.exe",
+      "command": "python",
       "args": [
-        "D:\\WorkSpace\\esp32\\esp32s3_axp2101\\host\\clawdmeter_mcp\\server.py"
+        "host/clawdmeter_mcp/server.py"
       ],
       "env": {
         "CLAWDMETER_DEVICE_NAME": "ESP32S3-Watch"
@@ -101,7 +114,7 @@ python -m venv .venv
 # 播放指定动画
 → play_animation("dance djmix")
 
-# 记录 API 用量并推送到手表
+# 记录 API 用量并推送到设备
 → track_usage(model="mimo-v2.5-pro", input_tokens=15000, output_tokens=3000)
 → push_usage_to_watch()
 
@@ -116,14 +129,20 @@ python -m venv .venv
 - **TX Characteristic** (`...0003`): Read / Notify — 返回 ack/err 响应
 - **REQ Characteristic** (`...0004`): Notify — 请求客户端刷新数据
 
-JSON payload 最大 512 字节，压缩格式（无空格）。
+JSON payload 最大 512 字节，压缩格式（无空格）。任何实现了上述 GATT Service 的设备均可接入。
 
 ## 依赖
 
 - Python 3.10+
 - [fastmcp](https://github.com/jlowin/fastmcp) >= 2.0
 - [bleak](https://github.com/hbldh/bleak) >= 0.22
-- ESP32-S3 固件需包含 Clawdmeter GATT 服务
+- 设备端需实现 Clawdmeter GATT Service（参考 [Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter)）
+
+## 相关项目
+
+- [Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) — 像素动画宠物原始项目
+- [FastMCP](https://github.com/jlowin/fastmcp) — MCP Server 框架
+- [bleak](https://github.com/hbldh/bleak) — 跨平台 BLE 库
 
 ## License
 
