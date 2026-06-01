@@ -49,7 +49,8 @@ GATT Service 规范见 [BLE 协议](#ble-协议) 章节。
 | `track_usage`         | 记录一次 API 调用的 token 用量（支持 MiMo 全系列模型定价） |
 | `get_usage_stats`     | 查看 session / 今日 / 累计统计数据                         |
 | `get_usage_summary`   | 查看格式化摘要                                             |
-| `push_usage_to_watch` | 把用量统计推送到设备显示                                   |
+| `get_platform_usage`  | 查询真实平台额度（如 Codex/OpenAI 兼容平台）               |
+| `push_usage_to_watch` | 把用量统计推送到设备显示，可选本地统计或真实平台额度       |
 | `reset_usage_session` | 重置 session 计数器                                        |
 
 ### 设备管理
@@ -105,6 +106,8 @@ python -m venv .venv
 | --------------------------- | ----------------- | ------------------ |
 | `CLAWDMETER_DEVICE_NAME`  | `ESP32S3-Watch` | 目标设备广播名     |
 | `CLAWDMETER_SCAN_TIMEOUT` | `8`             | BLE 扫描超时（秒） |
+| `CLAWDMETER_CODEX_USAGE_BASE_URL` | `https://api.asxs.top` | Codex/OpenAI 平台用量查询根地址 |
+| `CLAWDMETER_CODEX_API_KEY` | 空 | Codex/OpenAI 平台 API key；未设置时会尝试读取 `~/.codex/config.toml` |
 
 ## 使用示例
 
@@ -121,6 +124,10 @@ python -m venv .venv
 # 记录 API 用量并推送到设备
 → track_usage(model="mimo-v2.5-pro", input_tokens=15000, output_tokens=3000)
 → push_usage_to_watch()
+
+# 查询 Codex/OpenAI 兼容平台的真实日额度并推送到设备
+→ get_platform_usage(platform="codex")
+→ push_usage_to_watch(platform="codex")
 
 # 恢复自动动画切换
 → play_animation("auto")

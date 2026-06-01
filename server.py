@@ -3,8 +3,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Literal
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 compatibility
+    tomllib = None  # type: ignore[assignment]
 
 from bleak import BleakClient, BleakScanner
 from bleak.exc import BleakError
@@ -25,6 +32,8 @@ DEFAULT_NAMES = {
 DEVICE_NAME = os.getenv("CLAWDMETER_DEVICE_NAME", "ESP32S3-Watch")
 SCAN_TIMEOUT = float(os.getenv("CLAWDMETER_SCAN_TIMEOUT", "8"))
 CONFIG_PATH = Path.home() / ".config" / "clawdmeter-mcp" / "config.json"
+CODEX_CONFIG_PATH = Path.home() / ".codex" / "config.toml"
+CODEX_USAGE_BASE_URL = os.getenv("CLAWDMETER_CODEX_USAGE_BASE_URL", "https://api.asxs.top")
 
 
 def _config_read() -> dict[str, Any]:
@@ -42,6 +51,145 @@ def _config_write(data: dict[str, Any]) -> None:
 def _limit(value: str, max_len: int) -> str:
     value = value.replace("\r", " ").replace("\n", " ").strip()
     return value[:max_len]
+
+
+def _minutes_until(reset_text: str | None) -> int | None:
+    if not reset_text:
+        return None
+    try:
+        from datetime import datetime, timezone
+
+        prefix = "重置时间："
+        value = reset_text.split(prefix, 1)[1] if prefix in reset_text else reset_text
+        value = value.strip()
+        if value.endswith(" UTC"):
+            value = value[:-4] + "+00:00"
+        reset_at = datetime.fromisoformat(value)
+        if reset_at.tzinfo is None:
+            reset_at = reset_at.replace(tzinfo=timezone.utc)
+        seconds = (reset_at - datetime.now(timezone.utc)).total_seconds()
+        return max(0, int(seconds // 60))
+    except (IndexError, ValueError):
+        return None
+
+
+def _read_codex_api_key() -> str | None:
+    for key in ("CLAWDMETER_CODEX_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY"):
+        value = os.getenv(key)
+        if value:
+            return value
+
+    try:
+        text = CODEX_CONFIG_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(text)
+            provider_name = data.get("model_provider")
+            providers = data.get("model_providers", {})
+            if isinstance(provider_name, str) and isinstance(providers, dict):
+                provider = providers.get(provider_name, {})
+                if isinstance(provider, dict):
+                    token = provider.get("experimental_bearer_token")
+                    if isinstance(token, str) and token:
+                        return token
+        except tomllib.TOMLDecodeError:
+            pass
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("experimental_bearer_token"):
+            _, value = stripped.split("=", 1)
+            return value.strip().strip("\"'")
+    return None
+
+
+def _request_json(url: str, api_key: str, timeout: float = 10) -> Any:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "cc-switch/1.0",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Usage request failed with HTTP {exc.code}: {body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Usage request failed: {exc.reason}") from exc
+    return json.loads(body)
+
+
+def _normalize_codex_usage(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, list):
+        message = raw.get("error", "Query failed") if isinstance(raw, dict) else "Query failed"
+        raise RuntimeError(str(message))
+
+    daily = None
+    balance = None
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("planName", ""))
+        if "每日" in name or "日额度" in name:
+            daily = item
+        elif "余额" in name:
+            balance = item
+
+    if daily is None:
+        raise RuntimeError("Usage response does not contain a daily quota entry")
+
+    total = float(daily.get("total", 0) or 0)
+    used = float(daily.get("used", 0) or 0)
+    remaining = float(daily.get("remaining", 0) or 0)
+    pct = (used / total * 100) if total > 0 else 0.0
+    reset_mins = _minutes_until(daily.get("extra"))
+    status = "allowed"
+    if total > 0 and remaining / total <= 0.1:
+        status = "warn"
+    if remaining <= 0:
+        status = "blocked"
+
+    return {
+        "platform": "codex",
+        "provider": "openai",
+        "raw": raw,
+        "daily": {
+            "planName": daily.get("planName"),
+            "total_usd": total,
+            "used_usd": used,
+            "remaining_usd": remaining,
+            "used_pct": round(pct, 2),
+            "reset_text": daily.get("extra"),
+            "reset_mins": reset_mins,
+            "unit": daily.get("unit", "USD"),
+            "isValid": daily.get("isValid", True),
+        },
+        "balance": balance,
+        "status": status,
+    }
+
+
+async def _get_platform_usage(platform: str, timeout: float = 10) -> dict[str, Any]:
+    name = platform.strip().lower()
+    if name in {"codex", "openai"}:
+        api_key = _read_codex_api_key()
+        if not api_key:
+            raise RuntimeError(
+                "No Codex API key found. Set CLAWDMETER_CODEX_API_KEY or configure Codex credentials."
+            )
+        base_url = CODEX_USAGE_BASE_URL.rstrip("/")
+        raw = await asyncio.to_thread(_request_json, f"{base_url}/api/usage", api_key, timeout)
+        return _normalize_codex_usage(raw)
+    if name in {"local", "mimo", "tracker"}:
+        return {"platform": "local", "usage": _get_usage(), "summary": _format_summary()}
+    raise ValueError("Unsupported platform. Use 'codex'/'openai' or 'local'.")
 
 
 def _norm_uuid(value: str) -> str:
@@ -334,11 +482,43 @@ async def get_usage_summary() -> str:
 
 
 @mcp.tool
+async def get_platform_usage(
+    platform: Literal["codex", "openai", "local", "mimo", "tracker"] = "codex",
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Get real platform usage. 'codex'/'openai' queries the provider usage endpoint."""
+    return await _get_platform_usage(platform, timeout=timeout)
+
+
+@mcp.tool
 async def push_usage_to_watch(
+    platform: Literal["local", "mimo", "tracker", "codex", "openai"] = "local",
     target: str | None = None,
     timeout: float = SCAN_TIMEOUT,
 ) -> dict[str, Any]:
-    """Push current session usage stats to the Clawdmeter watch display."""
+    """Push usage stats to the Clawdmeter watch display."""
+    if platform in {"codex", "openai"}:
+        usage = await _get_platform_usage(platform, timeout=10)
+        daily = usage["daily"]
+        pct = float(daily["used_pct"])
+        remaining = float(daily["remaining_usd"])
+        total = float(daily["total_usd"])
+        used = float(daily["used_usd"])
+        reset_mins = daily.get("reset_mins")
+        msg = f"${used:.2f}/${total:.0f} rem ${remaining:.2f}"
+        payload = {
+            "ok": True,
+            "st": usage["status"],
+            "s": round(pct, 1),
+            "sr": reset_mins if isinstance(reset_mins, int) else -1,
+            "agent": "codex",
+            "msg": _limit(msg, 95),
+            "level": "warn" if usage["status"] != "allowed" else "info",
+        }
+        result = await _write_payload(payload, target=target, timeout=timeout)
+        result["usage"] = usage
+        return result
+
     data = _get_usage()
     s = data["session"]
     total_tokens = s["input_tokens"] + s["output_tokens"]
