@@ -17,9 +17,9 @@
 
 本项目通过 BLE 通信，理论上支持任何实现了 Clawdmeter GATT Service 的设备。目前已适配：
 
-| 平台 | 状态 | 说明 |
-|------|------|------|
-| ESP32-S3 | ✅ 已验证 | 基于 NimBLE 的手表固件 |
+| 平台          | 状态      | 说明                                        |
+| ------------- | --------- | ------------------------------------------- |
+| ESP32-S3      | ✅ 已验证 | 基于 NimBLE 的手表固件                      |
 | 其他 BLE 设备 | 🔧 可扩展 | 只要实现了相同的 GATT Service UUID 即可接入 |
 
 GATT Service 规范见 [BLE 协议](#ble-协议) 章节。
@@ -27,43 +27,47 @@ GATT Service 规范见 [BLE 协议](#ble-协议) 章节。
 ## 功能
 
 ### 消息与用量
-| 工具 | 说明 |
-|------|------|
-| `send_message` | 在 Usage 页面显示 agent 消息 |
-| `clear_message` | 清除消息 |
-| `update_usage` | 推送 session/weekly 用量百分比和重置时间 |
+
+| 工具              | 说明                                     |
+| ----------------- | ---------------------------------------- |
+| `send_message`  | 在 Usage 页面显示 agent 消息             |
+| `clear_message` | 清除消息                                 |
+| `update_usage`  | 推送 session/weekly 用量百分比和重置时间 |
 
 ### 动画控制
-| 工具 | 说明 |
-|------|------|
-| `list_animation_groups` | 查看所有可用动画分组和名称 |
-| `play_animation` | **点名播放**指定动画（如 `dance djmix`、`work coding`） |
-| `set_animation` | 按分组切换（idle / active / heavy / extreme）或恢复自动 |
+
+| 工具                      | 说明                                                              |
+| ------------------------- | ----------------------------------------------------------------- |
+| `list_animation_groups` | 查看所有可用动画分组和名称                                        |
+| `play_animation`        | **点名播放**指定动画（如 `dance djmix`、`work coding`） |
+| `set_animation`         | 按分组切换（idle / active / heavy / extreme）或恢复自动           |
 
 ### 用量追踪
-| 工具 | 说明 |
-|------|------|
-| `track_usage` | 记录一次 API 调用的 token 用量（支持 MiMo 全系列模型定价） |
-| `get_usage_stats` | 查看 session / 今日 / 累计统计数据 |
-| `get_usage_summary` | 查看格式化摘要 |
-| `push_usage_to_watch` | 把用量统计推送到设备显示 |
-| `reset_usage_session` | 重置 session 计数器 |
+
+| 工具                    | 说明                                                       |
+| ----------------------- | ---------------------------------------------------------- |
+| `track_usage`         | 记录一次 API 调用的 token 用量（支持 MiMo 全系列模型定价） |
+| `get_usage_stats`     | 查看 session / 今日 / 累计统计数据                         |
+| `get_usage_summary`   | 查看格式化摘要                                             |
+| `push_usage_to_watch` | 把用量统计推送到设备显示                                   |
+| `reset_usage_session` | 重置 session 计数器                                        |
 
 ### 设备管理
-| 工具 | 说明 |
-|------|------|
-| `scan_clawdmeter_devices` | 扫描附近 BLE 设备 |
-| `set_clawdmeter_target` | 缓存目标设备地址 |
-| `send_raw_payload` | 发送自定义 JSON payload |
+
+| 工具                        | 说明                    |
+| --------------------------- | ----------------------- |
+| `scan_clawdmeter_devices` | 扫描附近 BLE 设备       |
+| `set_clawdmeter_target`   | 缓存目标设备地址        |
+| `send_raw_payload`        | 发送自定义 JSON payload |
 
 ## 可用动画列表
 
-| 分类 | 动画名 |
-|------|--------|
-| Idle | `idle breathe`, `idle blink`, `idle look around` |
-| Expression | `expression wink`, `expression surprise`, `expression sleep` |
-| Dance | `dance bounce`, `dance sway`, `dance bounce dj`, `dance sway dj`, `dance djmix` |
-| Work | `work coding`, `work think` |
+| 分类       | 动画名                                                                                    |
+| ---------- | ----------------------------------------------------------------------------------------- |
+| Idle       | `idle breathe`, `idle blink`, `idle look around`                                    |
+| Expression | `expression wink`, `expression surprise`, `expression sleep`                        |
+| Dance      | `dance bounce`, `dance sway`, `dance bounce dj`, `dance sway dj`, `dance djmix` |
+| Work       | `work coding`, `work think`                                                           |
 
 动画会根据 token 消耗速率自动切换：消耗慢时显示 idle/expression，消耗快时切换到 dance/work。也可以通过 `play_animation` 手动指定。
 
@@ -97,10 +101,10 @@ python -m venv .venv
 
 ### 环境变量
 
-| 变量 | 默认值 | 说明 |
-|------|--------|------|
-| `CLAWDMETER_DEVICE_NAME` | `ESP32S3-Watch` | 目标设备广播名 |
-| `CLAWDMETER_SCAN_TIMEOUT` | `8` | BLE 扫描超时（秒） |
+| 变量                        | 默认值            | 说明               |
+| --------------------------- | ----------------- | ------------------ |
+| `CLAWDMETER_DEVICE_NAME`  | `ESP32S3-Watch` | 目标设备广播名     |
+| `CLAWDMETER_SCAN_TIMEOUT` | `8`             | BLE 扫描超时（秒） |
 
 ## 使用示例
 
@@ -143,6 +147,10 @@ JSON payload 最大 512 字节，压缩格式（无空格）。任何实现了�
 - [Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) — 像素动画宠物原始项目
 - [FastMCP](https://github.com/jlowin/fastmcp) — MCP Server 框架
 - [bleak](https://github.com/hbldh/bleak) — 跨平台 BLE 库
+
+![1780333394864](image/README/1780333394864.png)
+
+![1780333406455](image/README/1780333406455.png)
 
 ## License
 
