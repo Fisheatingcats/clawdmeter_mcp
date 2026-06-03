@@ -200,9 +200,94 @@ def _match_device(name: str | None, service_uuids: list[str] | None) -> bool:
     names = set(DEFAULT_NAMES)
     if DEVICE_NAME:
         names.add(DEVICE_NAME)
-    if name in names:
+    device_name = (name or "").strip()
+    if device_name in names:
+        return True
+    if device_name.startswith("Clawdmeter"):
         return True
     return _norm_uuid(SERVICE_UUID) in {_norm_uuid(u) for u in service_uuids or []}
+
+
+def _match_rank(device: dict[str, Any]) -> int:
+    name = str(device.get("name") or "").strip()
+    service_uuids = device.get("service_uuids")
+    uuid_matches = _norm_uuid(SERVICE_UUID) in {
+        _norm_uuid(u) for u in service_uuids or []
+    }
+    if uuid_matches:
+        return 0
+    if name.startswith("Clawdmeter"):
+        return 1
+    return 2
+
+
+def _rssi_rank(device: dict[str, Any]) -> int:
+    rssi = device.get("rssi")
+    if isinstance(rssi, int):
+        return -rssi
+    return 999
+
+
+def _rank_devices(devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ranked = sorted(
+        devices,
+        key=lambda dev: (
+            0 if dev.get("matched") else 1,
+            _match_rank(dev),
+            _rssi_rank(dev),
+            str(dev.get("name") or ""),
+            str(dev.get("address") or ""),
+        ),
+    )
+    selected = _config_read().get("target")
+    result: list[dict[str, Any]] = []
+    for index, dev in enumerate(ranked, start=1):
+        item = dict(dev)
+        item["index"] = index
+        item["selected"] = bool(selected and item.get("address") == selected)
+        result.append(item)
+    return result
+
+
+def _mark_selected(devices: list[dict[str, Any]], selected: str | None) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for dev in devices:
+        item = dict(dev)
+        item["selected"] = bool(selected and item.get("address") == selected)
+        result.append(item)
+    return result
+
+
+def _store_scan(devices: list[dict[str, Any]]) -> None:
+    cfg = _config_read()
+    cfg["last_scan"] = devices
+    _config_write(cfg)
+
+
+async def _scan_and_store(timeout: float) -> list[dict[str, Any]]:
+    devices = _rank_devices(await _discover(timeout))
+    _store_scan(devices)
+    return devices
+
+
+def _select_from_devices(devices: list[dict[str, Any]], selection: str) -> dict[str, Any] | None:
+    choice = selection.strip()
+    if not choice:
+        return None
+
+    if choice.isdigit():
+        index = int(choice)
+        for dev in devices:
+            if dev.get("index") == index:
+                return dev
+
+    choice_lower = choice.lower()
+    for dev in devices:
+        address = str(dev.get("address") or "").lower()
+        name = str(dev.get("name") or "").lower()
+        if choice_lower in {address, name}:
+            return dev
+    return None
 
 
 async def _discover(timeout: float) -> list[dict[str, Any]]:
@@ -246,12 +331,13 @@ async def _resolve_target(target: str | None, timeout: float) -> str:
     if isinstance(cached, str) and cached:
         return cached
 
-    devices = await _discover(timeout)
-    for dev in devices:
-        if dev["matched"]:
-            cfg["target"] = dev["address"]
-            _config_write(cfg)
-            return dev["address"]
+    devices = await _scan_and_store(timeout)
+    matched = [dev for dev in devices if dev["matched"]]
+    if matched:
+        dev = matched[0]
+        cfg["target"] = dev["address"]
+        _config_write(cfg)
+        return dev["address"]
 
     raise RuntimeError("No Clawdmeter device found. Enable Bluetooth advertising on the watch and retry.")
 
@@ -277,8 +363,48 @@ async def _write_payload(payload: dict[str, Any], target: str | None, timeout: f
 
 @mcp.tool
 async def scan_clawdmeter_devices(timeout: float = SCAN_TIMEOUT) -> list[dict[str, Any]]:
-    """Scan for nearby Clawdmeter-compatible BLE devices."""
-    return await _discover(timeout)
+    """Scan nearby BLE devices and return a numbered list for selection."""
+    return await _scan_and_store(timeout)
+
+
+@mcp.tool
+async def select_clawdmeter_device(selection: str, timeout: float = SCAN_TIMEOUT) -> dict[str, Any]:
+    """Select a Clawdmeter target by scan index, BLE address, or exact device name."""
+    cfg = _config_read()
+    devices = cfg.get("last_scan")
+    if not isinstance(devices, list) or not devices:
+        devices = await _scan_and_store(timeout)
+
+    dev = _select_from_devices(devices, selection)
+    if dev is None:
+        devices = await _scan_and_store(timeout)
+        dev = _select_from_devices(devices, selection)
+    if dev is None:
+        raise RuntimeError("Selection not found. Run scan_clawdmeter_devices and choose an index or address.")
+
+    dev = dict(dev)
+    dev["selected"] = True
+    cfg = _config_read()
+    cfg["target"] = dev["address"]
+    cfg["last_scan"] = _mark_selected(devices, dev["address"])
+    _config_write(cfg)
+    return {"ok": True, "target": dev["address"], "device": dev, "config": str(CONFIG_PATH)}
+
+
+@mcp.tool
+async def get_clawdmeter_target() -> dict[str, Any]:
+    """Show the currently cached Clawdmeter BLE target."""
+    cfg = _config_read()
+    return {"target": cfg.get("target"), "config": str(CONFIG_PATH)}
+
+
+@mcp.tool
+async def clear_clawdmeter_target() -> dict[str, Any]:
+    """Clear the cached Clawdmeter BLE target address."""
+    cfg = _config_read()
+    cfg.pop("target", None)
+    _config_write(cfg)
+    return {"ok": True, "config": str(CONFIG_PATH)}
 
 
 @mcp.tool
@@ -378,6 +504,50 @@ ALL_ANIMATIONS = [
     "work coding", "work think",
 ]
 
+PET_ACTIVITY_GROUPS = {
+    "idle": 0,
+    "thinking": 1,
+    "editing": 1,
+    "building": 1,
+    "testing": 1,
+    "done": 0,
+    "blocked": 2,
+    "error": 3,
+    "heavy": 2,
+    "extreme": 3,
+}
+
+PET_ACTIVITY_ANIMATIONS = {
+    "thinking": "work think",
+    "editing": "work coding",
+    "building": "work coding",
+    "testing": "idle look around",
+    "done": "expression wink",
+    "blocked": "expression surprise",
+    "error": "expression surprise",
+}
+
+PET_MOOD_ANIMATIONS = {
+    "focused": "work think",
+    "happy": "expression wink",
+    "stressed": "expression surprise",
+    "tired": "expression sleep",
+    "sleepy": "expression sleep",
+}
+
+PET_ACTIVITY_MESSAGES = {
+    "idle": "Idle",
+    "thinking": "Thinking",
+    "editing": "Editing",
+    "building": "Building",
+    "testing": "Testing",
+    "done": "Done",
+    "blocked": "Blocked",
+    "error": "Error",
+    "heavy": "High usage",
+    "extreme": "Usage spike",
+}
+
 
 @mcp.tool
 async def list_animation_groups() -> dict[str, Any]:
@@ -437,6 +607,70 @@ async def set_animation(
         payload["anim"] = anim_value
     else:
         payload["anim"] = None
+    return await _write_payload(payload, target=target, timeout=timeout)
+
+
+@mcp.tool
+async def set_pet_state(
+    activity: Literal[
+        "idle", "thinking", "editing", "building", "testing",
+        "done", "blocked", "error", "heavy", "extreme",
+    ] = "idle",
+    mood: str = "",
+    agent: str = "agent",
+    message: str = "",
+    level: Literal["info", "warn", "error"] = "info",
+    session_pct: float | None = None,
+    session_reset_mins: int | None = None,
+    weekly_pct: float | None = None,
+    weekly_reset_mins: int | None = None,
+    target: str | None = None,
+    timeout: float = SCAN_TIMEOUT,
+) -> dict[str, Any]:
+    """Push an agent lifecycle state, optional usage metrics, and a matching pet animation."""
+    activity_key = activity.strip().lower()
+    if activity_key not in PET_ACTIVITY_GROUPS:
+        valid = ", ".join(PET_ACTIVITY_GROUPS)
+        raise ValueError(f"Unknown activity '{activity}'. Available: {valid}")
+
+    mood_key = mood.strip().lower()
+    level_value = level
+    if activity_key in {"blocked", "heavy", "extreme"} and level_value == "info":
+        level_value = "warn"
+    if activity_key == "error":
+        level_value = "error"
+
+    default_msg = PET_ACTIVITY_MESSAGES[activity_key]
+    if mood_key and not message:
+        display_msg = f"{mood_key}: {default_msg}"
+    else:
+        display_msg = message or default_msg
+
+    payload: dict[str, Any] = {
+        "ok": activity_key not in {"blocked", "error"} and level_value != "error",
+        "st": _limit(activity_key, 15),
+        "agent": _limit(agent, 15),
+        "msg": _limit(display_msg, 95),
+        "level": level_value,
+    }
+
+    if session_pct is not None:
+        payload["s"] = max(0, min(100, session_pct))
+    if session_reset_mins is not None:
+        payload["sr"] = session_reset_mins
+    if weekly_pct is not None:
+        payload["w"] = max(0, min(100, weekly_pct))
+    if weekly_reset_mins is not None:
+        payload["wr"] = weekly_reset_mins
+
+    anim_name = PET_ACTIVITY_ANIMATIONS.get(activity_key)
+    if not anim_name and activity_key == "idle":
+        anim_name = PET_MOOD_ANIMATIONS.get(mood_key)
+    if anim_name:
+        payload["anim_name"] = anim_name
+    else:
+        payload["anim"] = PET_ACTIVITY_GROUPS[activity_key]
+
     return await _write_payload(payload, target=target, timeout=timeout)
 
 
