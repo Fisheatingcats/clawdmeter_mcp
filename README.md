@@ -55,11 +55,46 @@ GATT Service 规范见 [BLE 协议](#ble-协议) 章节。
 
 ### 设备管理
 
-| 工具                        | 说明                    |
-| --------------------------- | ----------------------- |
-| `scan_clawdmeter_devices` | 扫描附近 BLE 设备       |
-| `set_clawdmeter_target`   | 缓存目标设备地址        |
-| `send_raw_payload`        | 发送自定义 JSON payload |
+| 工具                        | 说明                        |
+| --------------------------- | --------------------------- |
+| `scan_clawdmeter_devices` | 扫描附近 BLE 设备           |
+| `set_clawdmeter_target`   | 缓存目标设备地址            |
+| `disconnect_ble`          | 断开持久 BLE 连接           |
+| `send_raw_payload`        | 发送自定义 JSON payload     |
+
+### Claude Code Hook 自动同步
+
+通过 Claude Code [Hooks](https://docs.anthropic.com/en/docs/claude-code/hooks) 机制，agent 生命周期事件会自动同步到设备——无需手动调用 MCP 工具。
+
+安装后，以下事件会自动推送到设备：
+
+| Claude Code 事件    | 宠物状态    | Splash 动画           |
+| ------------------- | ----------- | --------------------- |
+| `UserPromptSubmit` | thinking    | `work think`        |
+| `PreToolUse (Edit)`| editing     | `work coding`       |
+| `PreToolUse (Bash)`| building    | `work coding`       |
+| `PreToolUse (Agent)`| heavy      | heavy 动画组          |
+| `Stop`              | done        | `expression wink`   |
+| `PostToolUseFailure`| error      | `expression surprise`|
+| `Elicitation`       | blocked     | blocked 动画组        |
+
+特性：
+- **持久 BLE 连接**：首次建连后持续复用，后续事件毫秒级送达，断开自动重连
+- **事件防抖**：`PreToolUse` / `PostToolUse` 同一 activity 2 秒内只发一次，避免高频写入
+- **自动推送用量**：每次事件附带 session 用量百分比，Usage 页面实时显示真实消耗
+- **长消息滚动**：Usage 页面底部消息超出宽度时自动连续滚动，不截断
+
+安装 / 卸载：
+
+```powershell
+# 安装（写入 ~/.claude/settings.json）
+.venv\Scripts\python.exe hooks\install_hooks.py
+
+# 卸载
+.venv\Scripts\python.exe hooks\install_hooks.py --uninstall
+```
+
+详见 [hooks/README.md](hooks/README.md)。
 
 ## 可用动画列表
 
@@ -131,6 +166,9 @@ python -m venv .venv
 
 # 恢复自动动画切换
 → play_animation("auto")
+
+# 断开持久 BLE 连接（通常不需要手动调用）
+→ disconnect_ble()
 ```
 
 ## BLE 协议
@@ -141,6 +179,26 @@ python -m venv .venv
 - **REQ Characteristic** (`...0004`): Notify — 请求客户端刷新数据
 
 JSON payload 最大 512 字节，压缩格式（无空格）。任何实现了上述 GATT Service 的设备均可接入。
+
+### 持久连接
+
+MCP Server 维护一条持久 BLE 连接，首次建连后持续复用——后续写入无需重新扫描、连接、发现服务。连接断开时自动重连，写入失败时自动重试一次。
+
+## 设备 UI
+
+### Usage 页面
+
+- Session / Weekly 进度条显示用量百分比
+- 底部消息栏：短文本居中显示，长文本自动连续滚动（不截断）
+- 颜色含义：<font color="green">绿色</font>=正常，<font color="orange">橙色</font>=警告，<font color="red">红色</font>=错误
+
+### Splash 页面
+
+像素宠物动画会根据 agent 状态自动切换（idle → work think → work coding → expression wink 等）。
+
+### Bluetooth 页面
+
+显示 BLE 连接状态、设备名称和 MAC 地址。提供 Reset Bluetooth 按钮清除配对信息。
 
 ## 依赖
 

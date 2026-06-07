@@ -35,6 +35,58 @@ CONFIG_PATH = Path.home() / ".config" / "clawdmeter-mcp" / "config.json"
 CODEX_CONFIG_PATH = Path.home() / ".codex" / "config.toml"
 CODEX_USAGE_BASE_URL = os.getenv("CLAWDMETER_CODEX_USAGE_BASE_URL", "https://api.asxs.top")
 
+# ── Persistent BLE connection cache ──────────────────────────────────
+_ble_client: BleakClient | None = None
+_ble_address: str | None = None
+_ble_lock = asyncio.Lock()
+_ble_disconnect_logged = False
+
+
+def _on_ble_disconnect(client: BleakClient) -> None:
+    """Callback fired when the BLE connection drops unexpectedly."""
+    global _ble_client, _ble_address, _ble_disconnect_logged
+    _ble_client = None
+    _ble_address = None
+    if not _ble_disconnect_logged:
+        _ble_disconnect_logged = True
+
+
+async def _get_ble_client(address: str, timeout: float) -> BleakClient:
+    """Return a connected BleakClient, reusing the cached one if alive."""
+    global _ble_client, _ble_address, _ble_disconnect_logged
+
+    stale = None
+    async with _ble_lock:
+        if _ble_client is not None:
+            try:
+                if _ble_client.is_connected and _ble_address == address:
+                    return _ble_client
+            except Exception:
+                pass
+            stale = _ble_client
+            _ble_client = None
+            _ble_address = None
+
+    # Close stale client outside the lock to avoid deadlock with disconnect callback
+    if stale is not None:
+        try:
+            await stale.disconnect()
+        except Exception:
+            pass
+
+    client = BleakClient(
+        address,
+        timeout=timeout,
+        disconnected_callback=_on_ble_disconnect,
+    )
+    await client.connect(timeout=timeout)
+
+    async with _ble_lock:
+        _ble_client = client
+        _ble_address = address
+        _ble_disconnect_logged = False
+    return client
+
 
 def _config_read() -> dict[str, Any]:
     try:
@@ -343,22 +395,41 @@ async def _resolve_target(target: str | None, timeout: float) -> str:
 
 
 async def _write_payload(payload: dict[str, Any], target: str | None, timeout: float) -> dict[str, Any]:
+    global _ble_client, _ble_address
     address = await _resolve_target(target, timeout)
     encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     if len(encoded) > 512:
         raise ValueError(f"Payload is {len(encoded)} bytes; firmware limit is 512 bytes")
 
-    try:
-        async with BleakClient(address, timeout=timeout) as client:
+    for attempt in range(2):
+        try:
+            client = await _get_ble_client(address, timeout)
             await client.write_gatt_char(RX_CHAR_UUID, encoded, response=False)
-    except BleakError as exc:
-        cfg = _config_read()
-        if cfg.get("target") == address and target is None:
-            cfg.pop("target", None)
-            _config_write(cfg)
-        raise RuntimeError(f"BLE write failed for {address}: {exc}") from exc
+            return {"ok": True, "target": address, "bytes": len(encoded), "payload": payload}
+        except BleakError as exc:
+            # Invalidate cached client so next attempt reconnects
+            stale = None
+            async with _ble_lock:
+                stale = _ble_client
+                _ble_client = None
+                _ble_address = None
+            if stale is not None:
+                try:
+                    await stale.disconnect()
+                except Exception:
+                    pass
 
-    return {"ok": True, "target": address, "bytes": len(encoded), "payload": payload}
+            if attempt == 0:
+                continue  # Retry once with fresh connection
+
+            # Final failure — clear cached target if auto-resolved
+            cfg = _config_read()
+            if cfg.get("target") == address and target is None:
+                cfg.pop("target", None)
+                _config_write(cfg)
+            raise RuntimeError(f"BLE write failed for {address}: {exc}") from exc
+
+    return {"ok": False, "target": address}  # unreachable, satisfies type checker
 
 
 @mcp.tool
@@ -414,6 +485,24 @@ async def set_clawdmeter_target(address: str) -> dict[str, Any]:
     cfg["target"] = address.strip()
     _config_write(cfg)
     return {"ok": True, "target": cfg["target"], "config": str(CONFIG_PATH)}
+
+
+@mcp.tool
+async def disconnect_ble() -> dict[str, Any]:
+    """Disconnect the persistent BLE connection to the Clawdmeter device."""
+    global _ble_client, _ble_address
+    stale = None
+    async with _ble_lock:
+        stale = _ble_client
+        _ble_client = None
+        _ble_address = None
+    if stale is not None:
+        try:
+            await stale.disconnect()
+        except Exception:
+            pass
+        return {"ok": True, "message": "BLE disconnected"}
+    return {"ok": True, "message": "No active BLE connection"}
 
 
 @mcp.tool

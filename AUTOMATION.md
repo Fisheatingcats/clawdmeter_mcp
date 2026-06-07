@@ -7,6 +7,9 @@ paths:
 - Call the state CLI from agent hooks, task wrappers, or build/test scripts
   when the coding lifecycle changes.
 
+> **Claude Code 用户推荐**：直接安装 [hooks](hooks/) 即可自动同步，无需手动配置。
+> `\.venv\Scripts\python.exe hooks\install_hooks.py`
+
 ## Periodic Usage Sync
 
 Run once:
