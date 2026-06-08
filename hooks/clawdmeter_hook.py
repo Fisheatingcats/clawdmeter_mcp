@@ -23,31 +23,33 @@ _DEBOUNCE_SECS = 2.0
 _DEBOUNCE_FILE = os.path.join(PROJECT_ROOT, ".hook_last_state")
 
 # Claude Code event → clawdmeter activity mapping
+# Follows clawd-on-desk conventions (see hooks/clawd-hook.js EVENT_TO_STATE)
 EVENT_ACTIVITY = {
     "SessionStart": "idle",
-    "SessionEnd": "idle",
+    "SessionEnd": "sleeping",
     "UserPromptSubmit": "thinking",
-    "PreToolUse": "building",
-    "PostToolUse": "building",
+    "PreToolUse": "working",
+    "PostToolUse": "working",
     "PostToolUseFailure": "error",
-    "Stop": "done",
+    "Stop": "attention",
     "StopFailure": "error",
-    "SubagentStart": "heavy",
-    "SubagentStop": "building",
-    "Notification": "idle",
-    "Elicitation": "blocked",
-    "PreCompact": "testing",
+    "SubagentStart": "juggling",
+    "SubagentStop": "working",
+    "Notification": "notification",
+    "Elicitation": "notification",
+    "PreCompact": "sweeping",
+    # PostCompact: auto-compact → thinking (work resumes), manual /compact → idle
     "PostCompact": "thinking",
 }
 
 TOOL_ACTIVITY = {
-    "Edit": "editing",
-    "Write": "editing",
-    "MultiEdit": "editing",
-    "NotebookEdit": "editing",
-    "Bash": "building",
-    "Agent": "heavy",
-    "Task": "heavy",
+    "Edit": "working",
+    "Write": "working",
+    "MultiEdit": "working",
+    "NotebookEdit": "working",
+    "Bash": "working",
+    "Agent": "juggling",
+    "Task": "juggling",
 }
 
 
@@ -135,8 +137,12 @@ def _get_transcript_usage(transcript_path: str) -> tuple[float | None, str]:
 
 
 def _build_args(event: str, payload: dict) -> list[str] | None:
-    """Map Claude Code event to auto_sync.py state arguments.
+    """Map Claude Code event to set_pet_state arguments.
 
+    Follows clawd-on-desk conventions with special-case handling for:
+    - Task tool → juggling (synthetic SubagentStart)
+    - PostCompact: manual → idle, auto → thinking
+    - SessionEnd + source="clear" → sweeping (not sleeping)
     Returns None if the event should be skipped.
     """
     activity = EVENT_ACTIVITY.get(event)
@@ -144,53 +150,77 @@ def _build_args(event: str, payload: dict) -> list[str] | None:
         return None
 
     tool_name = payload.get("tool_name", "")
+    source = payload.get("source", payload.get("reason", ""))
 
-    # Refine activity based on tool name
-    if event in ("PreToolUse", "PostToolUse") and tool_name:
+    # ── Special-case state resolution (mirrors clawd-hook.js buildStateBody) ──
+
+    # PreToolUse(Task) → juggling (synthetic SubagentStart)
+    if event == "PreToolUse" and tool_name == "Task":
+        activity = "juggling"
+    # Normal tool refinement
+    elif event in ("PreToolUse", "PostToolUse") and tool_name:
         activity = TOOL_ACTIVITY.get(tool_name, activity)
 
-    # Build message
+    # PostCompact: manual /compact → idle, auto-compact → thinking
+    if event == "PostCompact":
+        trigger = payload.get("trigger", "")
+        activity = "idle" if trigger == "manual" else "thinking"
+
+    # SessionEnd + source="clear" → sweeping (clearing context, not sleeping)
+    if event == "SessionEnd" and source == "clear":
+        activity = "sweeping"
+
+    # ── Build message ──
     if activity == "thinking":
         prompt = payload.get("prompt", "")
         if isinstance(prompt, str) and prompt.strip():
-            first_line = prompt.strip().split("\n")[0][:40]
-            message = first_line
+            message = prompt.strip().split("\n")[0][:40]
         else:
             message = "Thinking"
-    elif activity == "building" and tool_name:
+    elif activity == "working" and tool_name:
         message = f"Running {tool_name}"
-    elif activity == "editing" and tool_name:
-        message = f"Editing files"
-    elif activity == "heavy":
-        message = "Subagent working"
-    elif activity == "done":
+    elif activity == "juggling":
+        message = "Multi-tasking"
+    elif activity == "attention":
         message = "Task complete"
     elif activity == "error":
         message = "Error occurred"
-    elif activity == "blocked":
+    elif activity == "notification":
         message = "Waiting for input"
-    elif activity == "testing":
+    elif activity == "sweeping":
         message = "Compacting context"
+    elif activity == "carrying":
+        message = "Creating worktree"
+    elif activity == "sleeping":
+        message = "Zzz..."
+    elif activity == "waking":
+        message = "Waking up"
     else:
         message = ""
 
-    # Determine mood
+    # ── Mood ──
     mood_map = {
         "idle": "",
         "thinking": "focused",
-        "editing": "focused",
-        "building": "focused",
-        "testing": "",
-        "done": "happy",
-        "blocked": "",
+        "working": "focused",
+        "juggling": "focused",
+        "attention": "happy",
         "error": "stressed",
-        "heavy": "focused",
-        "extreme": "stressed",
+        "notification": "",
+        "sweeping": "",
+        "carrying": "focused",
+        "sleeping": "",
+        "waking": "",
     }
     mood = mood_map.get(activity, "")
 
-    # Determine level
-    level = "error" if activity == "error" else "info"
+    # ── Level ──
+    if activity == "error":
+        level = "error"
+    elif activity in {"notification", "carrying", "juggling", "sweeping"}:
+        level = "warn"
+    else:
+        level = "info"
 
     args = ["state", activity]
     if mood:
@@ -265,8 +295,8 @@ def main() -> int:
         }
         if session_pct is not None:
             kwargs["session_pct"] = session_pct
-        # Enrich Stop message with real usage summary
-        if activity == "done" and usage_summary:
+        # Enrich attention (Stop) message with real usage summary
+        if activity == "attention" and usage_summary:
             kwargs["message"] = f"Done | {usage_summary}"
 
         result = asyncio.run(server.set_pet_state(**kwargs))

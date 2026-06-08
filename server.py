@@ -594,20 +594,63 @@ ALL_ANIMATIONS = [
 ]
 
 PET_ACTIVITY_GROUPS = {
+    # ── clawd-on-desk compatible states ──
     "idle": 0,
     "thinking": 1,
+    "working": 1,
+    "juggling": 3,
+    "attention": 0,
+    "error": 3,
+    "notification": 2,
+    "sweeping": 1,
+    "carrying": 2,
+    "sleeping": 0,
+    "yawning": 0,
+    "dozing": 0,
+    "collapsing": 0,
+    "waking": 0,
+    # ── backward-compat aliases ──
     "editing": 1,
     "building": 1,
     "testing": 1,
     "done": 0,
     "blocked": 2,
-    "error": 3,
     "heavy": 2,
     "extreme": 3,
 }
 
+# Higher number = higher priority. Multi-session state resolution picks the
+# highest-priority active state (mirrors clawd-on-desk state-priority.js).
+STATE_PRIORITY: dict[str, int] = {
+    "error": 8, "notification": 7, "sweeping": 6,
+    "attention": 5, "carrying": 4, "juggling": 4,
+    "working": 3, "thinking": 2, "idle": 1, "sleeping": 0,
+}
+
+# One-shot states auto-return to idle after a timeout (seconds).
+ONESHOT_TIMEOUT: dict[str, float] = {
+    "attention": 4, "error": 5, "sweeping": 5,
+    "notification": 5, "carrying": 3,
+}
+
+_oneshot_task: asyncio.Task | None = None
+_sleep_state: str | None = None  # tracks sleep sequence position
+
 PET_ACTIVITY_ANIMATIONS = {
+    # ── clawd-on-desk states ──
     "thinking": "work think",
+    "working": "work coding",
+    "juggling": "dance djmix",
+    "attention": "expression wink",
+    "notification": "expression surprise",
+    "sweeping": "idle look around",
+    "carrying": "dance sway",
+    "sleeping": "expression sleep",
+    "yawning": "expression sleep",
+    "dozing": "expression sleep",
+    "collapsing": "expression sleep",
+    "waking": "expression sleep",
+    # ── backward-compat aliases ──
     "editing": "work coding",
     "building": "work coding",
     "testing": "idle look around",
@@ -625,14 +668,27 @@ PET_MOOD_ANIMATIONS = {
 }
 
 PET_ACTIVITY_MESSAGES = {
+    # ── clawd-on-desk states ──
     "idle": "Idle",
     "thinking": "Thinking",
+    "working": "Working",
+    "juggling": "Multi-tasking",
+    "attention": "Task complete",
+    "error": "Error occurred",
+    "notification": "Notification",
+    "sweeping": "Compacting context",
+    "carrying": "Creating worktree",
+    "sleeping": "Zzz...",
+    "yawning": "Yawning...",
+    "dozing": "Dozing...",
+    "collapsing": "Falling asleep...",
+    "waking": "Waking up",
+    # ── backward-compat aliases ──
     "editing": "Editing",
     "building": "Building",
     "testing": "Testing",
     "done": "Done",
     "blocked": "Blocked",
-    "error": "Error",
     "heavy": "High usage",
     "extreme": "Usage spike",
 }
@@ -702,8 +758,12 @@ async def set_animation(
 @mcp.tool
 async def set_pet_state(
     activity: Literal[
-        "idle", "thinking", "editing", "building", "testing",
-        "done", "blocked", "error", "heavy", "extreme",
+        "idle", "thinking", "working", "juggling",
+        "attention", "error", "notification",
+        "sweeping", "carrying", "sleeping",
+        "yawning", "dozing", "collapsing", "waking",
+        # backward-compat
+        "editing", "building", "testing", "done", "blocked", "heavy", "extreme",
     ] = "idle",
     mood: str = "",
     agent: str = "agent",
@@ -716,27 +776,51 @@ async def set_pet_state(
     target: str | None = None,
     timeout: float = SCAN_TIMEOUT,
 ) -> dict[str, Any]:
-    """Push an agent lifecycle state, optional usage metrics, and a matching pet animation."""
+    """Push an agent lifecycle state, optional usage metrics, and a matching pet animation.
+
+    States follow clawd-on-desk conventions:
+    idle → thinking → working → attention (done)
+    SubagentStart → juggling
+    PreCompact → sweeping, Elicitation → notification
+    SessionEnd → sleeping, SessionStart while sleeping → waking
+    One-shot states (attention/error/sweeping/notification/carrying) auto-return to idle.
+    """
+    global _oneshot_task, _sleep_state
+
     activity_key = activity.strip().lower()
     if activity_key not in PET_ACTIVITY_GROUPS:
         valid = ", ".join(PET_ACTIVITY_GROUPS)
         raise ValueError(f"Unknown activity '{activity}'. Available: {valid}")
 
+    # ── Sleep sequence ──
+    # SessionEnd → sleeping; SessionStart while sleeping → waking → idle
+    if activity_key == "sleeping":
+        _sleep_state = "sleeping"
+    elif activity_key == "waking":
+        _sleep_state = "waking"
+    elif activity_key == "idle" and _sleep_state == "sleeping":
+        activity_key = "waking"
+        _sleep_state = "waking"
+    elif activity_key not in {"yawning", "dozing", "collapsing", "waking", "sleeping"}:
+        _sleep_state = None  # any real work event clears sleep state
+
     mood_key = mood.strip().lower()
     level_value = level
-    if activity_key in {"blocked", "heavy", "extreme"} and level_value == "info":
+    warn_states = {"notification", "blocked", "carrying", "juggling", "heavy", "extreme", "sweeping"}
+    if activity_key in warn_states and level_value == "info":
         level_value = "warn"
     if activity_key == "error":
         level_value = "error"
 
-    default_msg = PET_ACTIVITY_MESSAGES[activity_key]
+    default_msg = PET_ACTIVITY_MESSAGES.get(activity_key, activity_key.title())
     if mood_key and not message:
         display_msg = f"{mood_key}: {default_msg}"
     else:
         display_msg = message or default_msg
 
+    ok_states = {"blocked", "error", "notification"}
     payload: dict[str, Any] = {
-        "ok": activity_key not in {"blocked", "error"} and level_value != "error",
+        "ok": activity_key not in ok_states and level_value != "error",
         "st": _limit(activity_key, 15),
         "agent": _limit(agent, 15),
         "msg": _limit(display_msg, 95),
@@ -760,7 +844,39 @@ async def set_pet_state(
     else:
         payload["anim"] = PET_ACTIVITY_GROUPS[activity_key]
 
-    return await _write_payload(payload, target=target, timeout=timeout)
+    result = await _write_payload(payload, target=target, timeout=timeout)
+
+    # ── One-shot auto-return to idle ──
+    timeout_s = ONESHOT_TIMEOUT.get(activity_key)
+    if timeout_s is not None:
+        if _oneshot_task and not _oneshot_task.done():
+            _oneshot_task.cancel()
+        _oneshot_task = asyncio.create_task(_oneshot_return(timeout_s, target, timeout))
+
+    # ── Waking auto-return to idle ──
+    if activity_key == "waking":
+        if _oneshot_task and not _oneshot_task.done():
+            _oneshot_task.cancel()
+        _oneshot_task = asyncio.create_task(_oneshot_return(1.5, target, timeout))
+
+    return result
+
+
+async def _oneshot_return(delay: float, target: str | None, timeout: float) -> None:
+    """After *delay* seconds, send an idle state to return the pet to rest."""
+    await asyncio.sleep(delay)
+    try:
+        idle_msg = PET_ACTIVITY_MESSAGES["idle"]
+        payload: dict[str, Any] = {
+            "ok": True,
+            "st": "idle",
+            "agent": "system",
+            "msg": idle_msg,
+            "level": "info",
+        }
+        await _write_payload(payload, target=target, timeout=timeout)
+    except Exception:
+        pass  # best-effort
 
 
 from usage_tracker import (
